@@ -98,6 +98,7 @@ export type CliMcpServerHandlers = {|
   // Only the functions not modifying the project are exposed, and scripts
   // can only call them.
   isReadOnly: boolean,
+  usesRemoteAttachments?: boolean,
   runEditorFunctionCalls: (
     functionCalls: Array<CliEditorFunctionCall>,
     options: {| runScriptReadOnly: boolean |}
@@ -112,7 +113,7 @@ type McpSession = {|
   knownProject: ?McpOpenedProject,
 |};
 
-const makeMcpSession = (): McpSession => ({
+export const makeMcpSession = (): McpSession => ({
   clientName: null,
   knownProject: null,
 });
@@ -135,9 +136,22 @@ const saveProjectTool: McpTool = {
 const getAvailableServerTools = (
   handlers: CliMcpServerHandlers
 ): Array<McpServerTool> =>
-  [...docTools, ...(handlers.serverTools || [])].filter(serverTool =>
-    serverTool.isAvailable({ isReadOnly: handlers.isReadOnly })
-  );
+  [...docTools, ...(handlers.serverTools || [])]
+    .filter(serverTool =>
+      serverTool.isAvailable({ isReadOnly: handlers.isReadOnly })
+    )
+    .map(serverTool =>
+      handlers.usesRemoteAttachments &&
+      serverTool.definition.name === 'read_script_api_definition'
+        ? {
+            ...serverTool,
+            call: async () => ({
+              value: getPublicApi().scriptApiDefinition,
+              isError: false,
+            }),
+          }
+        : serverTool
+    );
 
 /**
  * The tools of the server: the editor functions described by the public API
@@ -146,9 +160,11 @@ const getAvailableServerTools = (
 export const getMcpTools = ({
   isReadOnly,
   serverTools = [],
+  usesRemoteAttachments = false,
 }: {|
   isReadOnly: boolean,
   serverTools?: Array<McpServerTool>,
+  usesRemoteAttachments?: boolean,
 |}): Array<McpTool> => {
   const callableFunctions = new Map(
     describeCliEditorFunctions().map(description => [
@@ -167,7 +183,11 @@ export const getMcpTools = ({
         publicApiFunction.name === 'run_script'
       );
     })
-    .map(describeLocalFilesInsteadOfAttachments);
+    .map(publicApiFunction =>
+      usesRemoteAttachments
+        ? publicApiFunction
+        : describeLocalFilesInsteadOfAttachments(publicApiFunction)
+    );
   const otherTools = [
     ...(isReadOnly ? [] : [saveProjectTool]),
     ...serverTools.map(serverTool => serverTool.definition),
@@ -223,8 +243,10 @@ const getOpenedProjectInstructions = (
 export const getMcpInstructions = ({
   isReadOnly,
   openedProject,
+  usesRemoteAttachments = false,
 }: {|
   isReadOnly: boolean,
+  usesRemoteAttachments?: boolean,
   // Undefined when the project can't change during the session.
   openedProject?: ?McpOpenedProject,
 |}): string =>
@@ -243,6 +265,9 @@ export const getMcpInstructions = ({
     isReadOnly
       ? 'The project is opened read-only: only the functions not modifying it are available.'
       : 'The changes are kept in memory: call `save_project` once a coherent set of changes is done.',
+    ...(usesRemoteAttachments
+      ? ['Remote editor: this session is bound to one existing saved project. Upload files with the separate authenticated POST /mcp/assets endpoint (X-Asset-Name and Content-Type headers); use the returned remote: attachment ID in attachment_id. Local filesystem paths are unavailable. Do not retry uncertain mutations; inspect the project first.']
+      : []),
     '',
     '# EventScript syntax',
     '',
@@ -272,11 +297,11 @@ const resources = [
   },
 ];
 
-const readResource = (uri: string): ?{| mimeType: string, text: string |} => {
+const readResource = (uri: string, usesRemoteAttachments?: boolean): ?{| mimeType: string, text: string |} => {
   if (uri === SCRIPT_API_DEFINITION_URI) {
     return {
       mimeType: 'text/plain',
-      text: getScriptApiDefinitionWithLocalFiles(),
+      text: usesRemoteAttachments ? getPublicApi().scriptApiDefinition : getScriptApiDefinitionWithLocalFiles(),
     };
   }
   if (uri === EVENT_SCRIPT_GUIDE_URI) {
@@ -419,7 +444,10 @@ const callTool = async (
     );
   }
 
-  const tool = getMcpTools({ isReadOnly: handlers.isReadOnly }).find(
+  const tool = getMcpTools({
+    isReadOnly: handlers.isReadOnly,
+    usesRemoteAttachments: handlers.usesRemoteAttachments,
+  }).find(
     tool => tool.name === name
   );
   if (!tool) {
@@ -506,6 +534,7 @@ export const handleMcpMessage = async (
           instructions: getMcpInstructions({
             isReadOnly: handlers.isReadOnly,
             openedProject,
+            usesRemoteAttachments: handlers.usesRemoteAttachments,
           }),
         },
       };
@@ -519,6 +548,7 @@ export const handleMcpMessage = async (
           tools: getMcpTools({
             isReadOnly: handlers.isReadOnly,
             serverTools: getAvailableServerTools(handlers),
+            usesRemoteAttachments: handlers.usesRemoteAttachments,
           }),
         },
       };
@@ -556,7 +586,7 @@ export const handleMcpMessage = async (
     }
     if (method === 'resources/read') {
       const uri = params && typeof params.uri === 'string' ? params.uri : '';
-      const resource = readResource(uri);
+      const resource = readResource(uri, handlers.usesRemoteAttachments);
       if (!resource) {
         return {
           jsonrpc: '2.0',

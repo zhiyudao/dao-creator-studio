@@ -23,7 +23,6 @@ import { delay } from '../Utils/Delay';
 import {
   describeCliEditorFunctions,
   parseCliEditorFunctionCalls,
-  runCliEditorFunctionCalls,
   type CliEditorFunctionCall,
   type CliEditorFunctionCallsReport,
   type CliEditorFunctionsEditorCallbacks,
@@ -32,7 +31,8 @@ import {
 import optionalRequire from '../Utils/OptionalRequire';
 import { type FileMetadata } from '../ProjectsStorage';
 import { type ResourceManagementProps } from '../ResourcesList/ResourceSource';
-import { useEditorFunctionsServices } from '../AiGeneration/UseEditorFunctionsServices';
+import { useEditorExecution } from './UseEditorExecution';
+import { type AttachmentsForResources } from '../EditorFunctions/AttachmentResources';
 import { withLocalFilesAsAttachments } from '../EditorFunctions/LocalFileAttachments';
 import { useMcpServers } from './McpServerTools/UseMcpServers';
 import {
@@ -790,7 +790,7 @@ const runCliCommand = async ({
   }
 };
 
-type Props = {|
+export type CliCommandRunnerProps = {|
   project: ?gdProject,
   i18n: I18nType,
   fileMetadata: ?FileMetadata,
@@ -830,7 +830,7 @@ export const useCliCommandRunner = ({
   ensureProjectSettingsApplied,
   projectCreationCallbacks,
   openAskAi,
-}: Props) => {
+}: CliCommandRunnerProps) => {
   const eventsFunctionsExtensionsState = React.useContext(
     EventsFunctionsExtensionsContext
   );
@@ -915,87 +915,29 @@ export const useCliCommandRunner = ({
       );
     }
   }, []);
-  const editorFunctionsServices = useEditorFunctionsServices({
-    project,
-    i18n,
-    fileMetadata,
-    resourceManagementProps,
-    onWillInstallExtension,
-    onExtensionInstalled,
-  });
-
-  // No user attaches files to a command or to an agent using the MCP server:
-  // they give paths of files of this computer instead.
   const localProjectFilePath =
     fileMetadata &&
     resourceManagementProps.getStorageProvider().internalName === 'LocalFile'
       ? fileMetadata.fileIdentifier
       : null;
-  const editorFunctionsServicesWithLocalFiles = React.useMemo(
-    () => ({
-      ...editorFunctionsServices,
-      attachmentsForResources: withLocalFilesAsAttachments(
-        editorFunctionsServices.attachmentsForResources,
-        { getLocalProjectFilePath: () => localProjectFilePath }
-      ),
-    }),
-    [editorFunctionsServices, localProjectFilePath]
+  const decorateAttachments = React.useCallback(
+    (attachments: AttachmentsForResources) =>
+      withLocalFilesAsAttachments(attachments, {
+        getLocalProjectFilePath: () => localProjectFilePath,
+      }),
+    [localProjectFilePath]
   );
-
-  // Not memoized by MainFrame: the latest ones are read when the calls run.
-  const editorFunctionsEditorCallbacksRef = React.useRef(
-    editorFunctionsEditorCallbacks
-  );
-  editorFunctionsEditorCallbacksRef.current = editorFunctionsEditorCallbacks;
-
-  const runEditorFunctionCalls = React.useCallback(
-    (
-      functionCalls: Array<CliEditorFunctionCall>,
-      { runScriptReadOnly }: {| runScriptReadOnly: boolean |}
-    ): Promise<CliEditorFunctionCallsReport> => {
-      if (!project) throw new Error('No project is opened.');
-      return runCliEditorFunctionCalls({
-        project,
-        i18n,
-        functionCalls,
-        runScriptReadOnly,
-        collaborators: {
-          ...editorFunctionsEditorCallbacksRef.current,
-          services: editorFunctionsServicesWithLocalFiles,
-          eventsFunctionsExtensionsState,
-          onWillInstallExtension,
-          onExtensionInstalled,
-          onExtensionsRegenerated: triggerUnsavedChanges,
-        },
-      });
-    },
-    [
-      project,
-      i18n,
-      editorFunctionsServicesWithLocalFiles,
-      eventsFunctionsExtensionsState,
-      onWillInstallExtension,
-      onExtensionInstalled,
-      triggerUnsavedChanges,
-    ]
-  );
-
-  // The MCP server runs for the whole session: it must use the latest
-  // callbacks (the editor services need the user profile, fetched after the
-  // startup), not the ones captured when the command started.
-  const runEditorFunctionCallsRef = React.useRef(runEditorFunctionCalls);
-  runEditorFunctionCallsRef.current = runEditorFunctionCalls;
-  const saveProjectRef = React.useRef(saveProject);
-  saveProjectRef.current = saveProject;
-  const latestRunEditorFunctionCalls: RunEditorFunctionCalls = React.useCallback(
-    (functionCalls, options) =>
-      runEditorFunctionCallsRef.current(functionCalls, options),
-    []
-  );
-  const latestSaveProject: SaveProject = React.useCallback(
-    options => saveProjectRef.current(options),
-    []
-  );
+  const { latestRunEditorFunctionCalls, latestSaveProject } = useEditorExecution({
+    project,
+    i18n,
+    fileMetadata,
+    resourceManagementProps,
+    editorFunctionsEditorCallbacks,
+    onWillInstallExtension,
+    onExtensionInstalled,
+    saveProject,
+    decorateAttachments,
+  });
 
   const { onMcpProjectReady } = useMcpServers({
     i18n,

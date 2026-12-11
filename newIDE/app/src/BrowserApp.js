@@ -32,6 +32,8 @@ import BrowserEventsFunctionsExtensionOpener from './EventsFunctionsExtensionsLo
 import BrowserEventsFunctionsExtensionWriter from './EventsFunctionsExtensionsLoader/Storage/BrowserEventsFunctionsExtensionWriter';
 import BrowserLoginProvider from './LoginProvider/BrowserLoginProvider';
 import { isServiceWorkerSupported } from './ServiceWorkerSetup';
+import { RemoteMcpProvider, remoteMcpEnabled } from './LiveMcpServer/RemoteMcpProvider';
+import { useBrowserRemoteMcp } from './LiveMcpServer/UseBrowserRemoteMcp';
 import { ensureBrowserSWPreviewSession } from './ExportAndShare/BrowserExporters/BrowserSWPreviewLauncher/BrowserSWPreviewIndexedDB';
 
 export const create = (authentication: Authentication): React.Node => {
@@ -80,9 +82,10 @@ export const create = (authentication: Authentication): React.Node => {
             initialFileMetadataToOpen,
             getStorageProvider,
           }) => (
+            <RemoteMcpProvider>
             <MainFrame
               i18n={i18n}
-              useCliCommandRunner={() => {}}
+              useCliCommandRunner={remoteMcpEnabled ? useBrowserRemoteMcp : () => {}}
               renderPreviewLauncher={(props, ref) =>
                 canUseBrowserSW ? (
                   // $FlowFixMe[incompatible-type]
@@ -129,6 +132,7 @@ export const create = (authentication: Authentication): React.Node => {
                 appArguments['create-from-example'] || null
               }
             />
+            </RemoteMcpProvider>
           )}
         </ProjectStorageProviders>
       )}
